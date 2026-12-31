@@ -262,6 +262,9 @@ final class Transport implements AutoCloseable {
         // body included, gets a deadline of its own: a relay that stalls mid-answer can't hold the client.
         CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(builder.build(), info -> new Limited());
         inFlight = future;
+        if (closed) {
+            future.cancel(true); // close() came between the check above and now
+        }
         try {
             return future.get(timeout.plus(SLACK).toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
