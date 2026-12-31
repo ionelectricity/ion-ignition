@@ -557,7 +557,7 @@ public final class CircuitsClient implements AutoCloseable {
             if (events.isEmpty()) {
                 throw e;
             }
-            warnings.add("Stopped after " + events.size() + " events: " + e.getMessage());
+            warnings.add("Stopped after " + events.size() + (events.size() == 1 ? " event: " : " events: ") + e.getMessage());
             return new EventBatch(events, cursor, false, warnings);
         }
         boolean more = events.size() >= maxEvents && (!queued.isEmpty()
