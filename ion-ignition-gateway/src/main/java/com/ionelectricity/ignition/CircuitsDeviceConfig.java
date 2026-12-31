@@ -1,4 +1,4 @@
-package com.ionelectricity.smartcontactor;
+package com.ionelectricity.ignition;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.DefaultValue;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.Description;
@@ -8,14 +8,14 @@ import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.L
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.Required;
 import com.inductiveautomation.ignition.gateway.web.nav.FormFieldType;
 
-public record HanbreakerDeviceConfig(General general) {
+public record CircuitsDeviceConfig(General general) {
 
     public record General(
         @FormCategory("GENERAL")
         @Label("Device IP Address")
         @FormField(FormFieldType.TEXT)
         @Required
-        @Description("The IP address or hostname of the Hanbreaker relay (e.g. 192.168.1.50).")
+        @Description("The IP address or host name of the iON 4-Circuit Smart Relay (for example 192.168.1.50).")
         String ipAddress,
 
         @FormCategory("GENERAL")

@@ -1,4 +1,4 @@
-package com.ionelectricity.smartcontactor;
+package com.ionelectricity.ignition;
 
 import com.inductiveautomation.ignition.common.BundleUtil;
 import com.inductiveautomation.ignition.common.licensing.LicenseState;
@@ -14,7 +14,7 @@ public class ModuleHook extends AbstractDeviceModuleHook {
     public void setup(GatewayContext context) {
         super.setup(context);
         // Register our properties file for UI localization
-        BundleUtil.get().addBundle(HanbreakerDevice.class);
+        BundleUtil.get().addBundle(CircuitsDevice.class);
     }
 
     @Override
@@ -25,11 +25,11 @@ public class ModuleHook extends AbstractDeviceModuleHook {
     @Override
     public void shutdown() {
         super.shutdown();
-        BundleUtil.get().removeBundle(HanbreakerDevice.class);
+        BundleUtil.get().removeBundle(CircuitsDevice.class);
     }
 
     @Override
     protected List<DeviceExtensionPoint<?>> getDeviceExtensionPoints() {
-        return List.of(new HanbreakerDeviceExtensionPoint());
+        return List.of(new CircuitsDeviceExtensionPoint());
     }
 }

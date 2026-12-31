@@ -1,4 +1,4 @@
-package com.ionelectricity.smartcontactor;
+package com.ionelectricity.ignition;
 
 import com.inductiveautomation.ignition.gateway.opcua.server.api.Device;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceContext;
@@ -39,13 +39,13 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
 
-public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implements Device {
+public class CircuitsDevice extends ManagedAddressSpaceWithLifecycle implements Device {
 
     private final Logger logger = LoggerFactory.getLogger(getClass());
 
     private final SubscriptionModel subscriptionModel;
     private final DeviceContext context;
-    private final HanbreakerDeviceConfig config;
+    private final CircuitsDeviceConfig config;
     private final HttpClient httpClient;
     
     private final Map<String, UaVariableNode> liveNodes = new ConcurrentHashMap<>();
@@ -55,7 +55,7 @@ public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implement
     private long lastPqiIndex = -1;
     private long lastSysIndex = -1;
 
-    public HanbreakerDevice(DeviceContext context, HanbreakerDeviceConfig config) {
+    public CircuitsDevice(DeviceContext context, CircuitsDeviceConfig config) {
         super(context.getServer());
         this.context = context;
         this.config = config;
@@ -77,7 +77,7 @@ public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implement
 
         // 1. Register Fast Telemetry Loop (Configured ms)
         context.getGatewayContext().getExecutionManager().registerAtFixedRate(
-                HanbreakerDeviceExtensionPoint.TYPE_ID,
+                CircuitsDeviceExtensionPoint.TYPE_ID,
                 context.getName() + "_Telemetry",
                 this::pollTelemetry,
                 config.general().pollRateMs(),
@@ -86,7 +86,7 @@ public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implement
 
         // 2. Register Slow Event Sync Loop (10s)
         context.getGatewayContext().getExecutionManager().registerAtFixedRate(
-                HanbreakerDeviceExtensionPoint.TYPE_ID,
+                CircuitsDeviceExtensionPoint.TYPE_ID,
                 context.getName() + "_Events",
                 this::pollEvents,
                 10,
@@ -100,8 +100,8 @@ public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implement
         context.getSubscriptionModel().getDataItems(context.getName())
                 .forEach(item -> item.setQuality(new StatusCode(StatusCodes.Uncertain_LastUsableValue)));
 
-        context.getGatewayContext().getExecutionManager().unRegister(HanbreakerDeviceExtensionPoint.TYPE_ID, context.getName() + "_Telemetry");
-        context.getGatewayContext().getExecutionManager().unRegister(HanbreakerDeviceExtensionPoint.TYPE_ID, context.getName() + "_Events");
+        context.getGatewayContext().getExecutionManager().unRegister(CircuitsDeviceExtensionPoint.TYPE_ID, context.getName() + "_Telemetry");
+        context.getGatewayContext().getExecutionManager().unRegister(CircuitsDeviceExtensionPoint.TYPE_ID, context.getName() + "_Events");
     }
 
     private void buildAddressSpace() {
@@ -181,7 +181,7 @@ public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implement
                 if (success) {
                     ctx.setAttribute(AttributeId.Value, value);
                 } else {
-                    logger.warn("Failed to write command to Hanbreaker");
+                    logger.warn("Failed to write command to the relay");
                 }
             }));
         }
@@ -229,7 +229,7 @@ public class HanbreakerDevice extends ManagedAddressSpaceWithLifecycle implement
             return response.statusCode() == 200;
 
         } catch (Exception e) {
-            logger.error("Error sending control write to ESP32: {}", e.getMessage());
+            logger.error("Error sending control write to the relay: {}", e.getMessage());
             return false;
         }
     }

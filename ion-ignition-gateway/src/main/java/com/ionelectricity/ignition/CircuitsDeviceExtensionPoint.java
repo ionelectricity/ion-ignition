@@ -1,4 +1,4 @@
-package com.ionelectricity.smartcontactor;
+package com.ionelectricity.ignition;
 
 import com.inductiveautomation.ignition.gateway.config.ValidationErrors.Builder;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.SchemaUtil;
@@ -11,23 +11,23 @@ import com.inductiveautomation.ignition.gateway.web.nav.WebUiComponent;
 import java.util.Optional;
 import java.util.Set;
 
-public class HanbreakerDeviceExtensionPoint extends DeviceExtensionPoint<HanbreakerDeviceConfig> {
+public class CircuitsDeviceExtensionPoint extends DeviceExtensionPoint<CircuitsDeviceConfig> {
 
-    public static final String TYPE_ID = "pt.semitronica.hanbreaker";
+    public static final String TYPE_ID = "com.ionelectricity.circuits";
 
-    public HanbreakerDeviceExtensionPoint() {
+    public CircuitsDeviceExtensionPoint() {
         super(
             TYPE_ID,
-            "HanbreakerDevice.Meta.DisplayName",
-            "HanbreakerDevice.Meta.Description",
-            HanbreakerDeviceConfig.class
+            "CircuitsDevice.Meta.DisplayName",
+            "CircuitsDevice.Meta.Description",
+            CircuitsDeviceConfig.class
         );
     }
 
     @Override
     protected Device createDevice(
-            DeviceContext context, DeviceProfileConfig profileConfig, HanbreakerDeviceConfig deviceConfig) {
-        return new HanbreakerDevice(context, deviceConfig);
+            DeviceContext context, DeviceProfileConfig profileConfig, CircuitsDeviceConfig deviceConfig) {
+        return new CircuitsDevice(context, deviceConfig);
     }
 
     @Override
@@ -38,14 +38,14 @@ public class HanbreakerDeviceExtensionPoint extends DeviceExtensionPoint<Hanbrea
                 "Device Connection",
                 TYPE_ID,
                 SchemaUtil.fromType(DeviceProfileConfig.class),
-                SchemaUtil.fromType(HanbreakerDeviceConfig.class),
+                SchemaUtil.fromType(CircuitsDeviceConfig.class),
                 Set.of()
             )
         );
     }
 
     @Override
-    protected void validate(HanbreakerDeviceConfig config, Builder errors) {
+    protected void validate(CircuitsDeviceConfig config, Builder errors) {
         errors.check(config.general().pollRateMs() >= 1000, "Polling Rate must be at least 1000 ms.");
         errors.check(config.general().ipAddress() != null && !config.general().ipAddress().isBlank(), "IP Address is required.");
     }
