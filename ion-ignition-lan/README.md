@@ -126,7 +126,7 @@ From ion-lan 0.3, the client leaves out what the module doesn't use: the HANblue
 ## Dependencies
 
 - Java 17 or newer, and `java.net.http.HttpClient`.
-- Gson, scope `provided`: the Ignition gateway provides it to modules, and the module's earlier versions use it too. The pom compiles against 2.8.9, the plain `com.google.code.gson:gson` that Ignition 8.3.4's SDK brings (through `protobuf-java-util` 3.25.8), and the client uses no API newer than that. Ignition's own Gson is a repackaged copy (`com.inductiveautomation.ignition:ia-gson`, in the package `com.inductiveautomation.ignition.common.gson`), which this client doesn't use.
+- Gson 2.8.9, compile scope, so the `.modl` carries it. It is the plain `com.google.code.gson:gson` that Ignition 8.3.4's SDK brings in (through `protobuf-java-util` 3.25.8), but nothing documents that a gateway gives it to modules, so the module doesn't count on it. If the gateway has it too, both are the same version. Ignition's own Gson is a repackaged copy (`com.inductiveautomation.ignition:ia-gson`, in the package `com.inductiveautomation.ignition.common.gson`), which this client doesn't use.
 - For the tests only: JUnit 5, and Bouncy Castle to make throwaway certificates.
 
 ## Testing
@@ -134,8 +134,8 @@ From ion-lan 0.3, the client leaves out what the module doesn't use: the HANblue
 ```
 git clone -b marathon/open-github-issues-ion-lan-strings-fixtures https://github.com/ionelectricity/ion-lan-simulator.git
 git clone https://github.com/ionelectricity/ion-ignition.git
-cd ion-ignition/ion-ignition-lan
-ION_LAN_SIMULATOR=../../ion-lan-simulator mvn test
+cd ion-ignition
+ION_LAN_SIMULATOR=../ion-lan-simulator mvn -pl ion-ignition-lan test
 ```
 
 ion-lan-simulator is private for now: cloning it needs access to the ionelectricity organisation. The tests need Java 17, Maven 3.6.3 and Python 3.9, or newer; Python runs the simulator (`PYTHON` names another interpreter). They check every relay fixture in `ion-lan-simulator/fixtures/`, and run the client against simulated relays (`simulator/ion_sim.py`, started on free local ports): readings, groups and their layouts, switching, modes, locked groups, refusals, passcodes, HTTPS, mutual TLS on TLS 1.2 and 1.3 with each key format, failures and retries, and both event logs. They make their own certificates, so they need neither the `openssl` command nor Python's `cryptography` package.

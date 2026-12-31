@@ -4,11 +4,13 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <!-- Standalone for now: the root pom adds this module (and may become its parent) when the
-         branches are merged. -->
-    <groupId>com.ionelectricity</groupId>
+    <parent>
+        <groupId>com.ionelectricity</groupId>
+        <artifactId>ion-ignition</artifactId>
+        <version>2.0.0-SNAPSHOT</version>
+    </parent>
+
     <artifactId>ion-ignition-lan</artifactId>
-    <version>2.0.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
     <name>ion-ignition-lan</name>
@@ -26,11 +28,13 @@
     </properties>
 
     <dependencies>
+        <!-- Compile scope, so the .modl carries it: whether a plain com.google.gson is on an 8.3
+             gateway's classpath isn't documented (Ignition's own Gson is a repackaged copy). The
+             version is the one the 8.3.4 SDK brings in, so the two can't disagree if both exist. -->
         <dependency>
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>
             <version>${gson.version}</version>
-            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>

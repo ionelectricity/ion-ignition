@@ -13,6 +13,12 @@
     <artifactId>ion-ignition-gateway</artifactId>
 
     <dependencies>
+        <!-- The relay's LAN API (ion-lan 0.3's, in Java). Compile scope: the .modl carries it. -->
+        <dependency>
+            <groupId>com.ionelectricity</groupId>
+            <artifactId>ion-ignition-lan</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>com.inductiveautomation.ignitionsdk</groupId>
             <artifactId>ignition-common</artifactId>
