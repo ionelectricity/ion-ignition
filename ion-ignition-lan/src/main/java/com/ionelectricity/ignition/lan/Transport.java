@@ -1,0 +1,468 @@
+package com.ionelectricity.ignition.lan;
+
+import com.google.gson.JsonElement;
+import java.io.EOFException;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketException;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
+import java.nio.channels.UnresolvedAddressException;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertificateException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLParameters;
+
+/**
+ * HTTP or HTTPS to one relay, as ion-lan's {@code _transport.py} does it: it finds out whether the
+ * relay uses HTTPS, adds the passcode, sends one request at a time, asks again when the relay is
+ * busy, starting or drops a connection it had kept open, and turns every failure into one of this
+ * client's exceptions.
+ */
+final class Transport implements AutoCloseable {
+    static final String USER_AGENT = "ion-ignition-lan/2.0.0";
+
+    /** Why a request failed, in one word the transport acts on. */
+    enum Kind { CONNECT_TIMEOUT, TIMEOUT, UNTRUSTED, NOT_TLS, CERT_REQUIRED, CERT_REFUSED, TLS, DNS, REFUSED, UNREACHABLE, CLOSED, OTHER }
+
+    // The alerts a relay sends when it refuses the client certificate it got.
+    private static final Set<String> CERT_REFUSED = Set.of(
+            "unknown_ca", "access_denied", "bad_certificate", "certificate_unknown", "certificate_expired",
+            "certificate_revoked", "unsupported_certificate");
+    private static final String ALERT = "Received fatal alert: ";
+
+    private final String host;
+    private final HttpsMode https;
+    private final String passcode;
+    private final boolean clientCertificate;
+    private final Duration timeout;
+    private final HttpClient http;
+    private final ReentrantLock lock = new ReentrantLock();
+    private volatile boolean closed;
+
+    // What the first request found out (with AUTO), or what the settings say. Guarded by the lock.
+    private String scheme; // "https" or "http", or null until known
+    private int port; // 0 until known
+
+    // The ports AUTO tries: HTTPS on 443 (or the port given), then plain HTTP on 80 (or that port).
+    int tlsPort;
+    int plainPort;
+    int busyRetries = 3;
+    Duration busyDelay = Duration.ofMillis(250);
+    Duration notReadyDelay = Duration.ofMillis(500); // 0.5, 1 and 2 s: a relay takes seconds to start
+
+    Transport(String host, int port, HttpsMode https, String passcode, SSLContext ssl, boolean clientCertificate,
+            Duration timeout) {
+        this.host = host;
+        this.https = https;
+        this.passcode = passcode;
+        this.clientCertificate = clientCertificate;
+        this.timeout = timeout;
+        this.tlsPort = port != 0 ? port : 443;
+        this.plainPort = port != 0 ? port : 80;
+        if (https == HttpsMode.ON) {
+            this.scheme = "https";
+            this.port = tlsPort;
+        } else if (https == HttpsMode.OFF) {
+            this.scheme = "http";
+            this.port = plainPort;
+        }
+        SSLParameters parameters = new SSLParameters();
+        parameters.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+        this.http = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .proxy(HttpClient.Builder.NO_PROXY) // never send LAN traffic to the gateway's proxy
+                .connectTimeout(timeout)
+                .sslContext(ssl)
+                .sslParameters(parameters)
+                .build();
+    }
+
+    String host() {
+        return host;
+    }
+
+    /** The relay's base URL; only its address while the scheme is unknown. */
+    String url() {
+        lock.lock();
+        try {
+            String address = Address.urlHost(host);
+            if (scheme == null) {
+                return https == HttpsMode.AUTO && tlsPort != 443 ? address + ":" + tlsPort : address;
+            }
+            return scheme + "://" + address + ":" + port;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        if (http instanceof AutoCloseable closeable) { // Java 21 and newer
+            try {
+                closeable.close();
+            } catch (Exception e) {
+                // closing is best effort
+            }
+        }
+    }
+
+    /**
+     * Sends one request and returns the JSON value the relay answered. A busy relay, and a relay
+     * that is still starting, are asked again a few times, with growing pauses.
+     */
+    JsonElement request(Wire.Request request) throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            if (closed) {
+                throw new IllegalStateException("This client is closed.");
+            }
+            int attempt = 0;
+            while (true) {
+                HttpResponse<byte[]> response = send(request);
+                Duration delay;
+                try {
+                    return parse(response, request.path());
+                } catch (DeviceNotReadyException e) { // the relay is starting: its relay routes answer 503 for a while
+                    if (attempt >= busyRetries) {
+                        throw new DeviceNotReadyException("The relay was still starting after " + (attempt + 1)
+                                + " tries: it hasn't read its relays since it powered up. Try again in a few seconds.");
+                    }
+                    delay = notReadyDelay.multipliedBy(1L << attempt);
+                } catch (DeviceBusyException e) {
+                    if (attempt >= busyRetries) {
+                        throw new DeviceBusyException("The device was still busy after " + (attempt + 1) + " tries.");
+                    }
+                    delay = busyDelay.multipliedBy(1L << attempt);
+                }
+                Thread.sleep(delay.toMillis());
+                attempt++;
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private JsonElement parse(HttpResponse<byte[]> response, String path) {
+        if (response.statusCode() == 401) {
+            if (passcode != null) {
+                throw new AuthenticationException("The device refused the passcode.");
+            }
+            throw new AuthenticationException("The device requires a passcode (8 digits), and none was given.");
+        }
+        return Decode.parseAnswer(response.statusCode(), response.body(), path);
+    }
+
+    private HttpResponse<byte[]> send(Wire.Request request) throws InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return once(request);
+            } catch (Failure failure) {
+                if (failure.kind == Kind.CLOSED && !failure.connecting && attempt == 1) {
+                    continue; // the relay closed a connection it had kept open: try on a new one
+                }
+                if (failure.kind == Kind.REFUSED && https == HttpsMode.AUTO) {
+                    scheme = null; // look for HTTPS again on the next request
+                    port = 0;
+                }
+                throw error(failure);
+            }
+        }
+    }
+
+    private HttpResponse<byte[]> once(Wire.Request request) throws Failure, InterruptedException {
+        if (scheme != null) {
+            return attempt(scheme, port, request);
+        }
+        Failure earlier;
+        try {
+            HttpResponse<byte[]> response = attempt("https", tlsPort, request);
+            scheme = "https";
+            port = tlsPort;
+            return response;
+        } catch (Failure failure) {
+            if (!failure.noTlsServer()) {
+                throw failure;
+            }
+            earlier = failure;
+        }
+        try {
+            HttpResponse<byte[]> response = attempt("http", plainPort, request);
+            scheme = "http";
+            port = plainPort;
+            return response;
+        } catch (Failure failure) {
+            failure.earlier = earlier;
+            throw failure;
+        }
+    }
+
+    private HttpResponse<byte[]> attempt(String scheme, int port, Wire.Request request)
+            throws Failure, InterruptedException {
+        URI uri = URI.create(scheme + "://" + Address.urlHost(host) + ":" + port + request.path());
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
+                .timeout(timeout)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json");
+        if (passcode != null) {
+            builder.header("X-API-Key", passcode);
+        }
+        if (request.body() != null) {
+            builder.header("Content-Type", "application/json")
+                    .method(request.method(), HttpRequest.BodyPublishers.ofString(request.body()));
+        } else {
+            builder.method(request.method(), HttpRequest.BodyPublishers.noBody());
+        }
+        try {
+            return http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+        } catch (IOException e) {
+            throw new Failure(e, scheme, port);
+        }
+    }
+
+    /** A failed attempt, before it becomes one of this client's exceptions. */
+    static final class Failure extends Exception {
+        private static final long serialVersionUID = 1L;
+        final transient IOException cause;
+        final String scheme;
+        final int port;
+        final Kind kind;
+        final boolean connecting; // failed while connecting or in the TLS handshake: the request never got there
+        Failure earlier; // the HTTPS attempt, when plain HTTP was tried after it
+
+        Failure(IOException cause, String scheme, int port) {
+            super(cause.toString(), cause);
+            this.cause = cause;
+            this.scheme = scheme;
+            this.port = port;
+            this.kind = classify(cause);
+            this.connecting = connecting(cause);
+        }
+
+        /** True when nothing on the port speaks TLS, so plain HTTP is worth a try. */
+        boolean noTlsServer() {
+            return kind == Kind.REFUSED || kind == Kind.NOT_TLS || (kind == Kind.CLOSED && connecting);
+        }
+    }
+
+    /** The exception, then what caused it, and so on. */
+    static List<Throwable> causes(Throwable error) {
+        List<Throwable> found = new ArrayList<>();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable t = error; t != null && seen.add(t) && found.size() < 32; t = t.getCause()) {
+            found.add(t);
+        }
+        return found;
+    }
+
+    private static String message(Throwable t) {
+        return t.getMessage() == null ? "" : t.getMessage();
+    }
+
+    /** The alert a TLS failure reports, such as "unknown_ca", or null. */
+    private static String alert(List<Throwable> chain) {
+        for (Throwable t : chain) {
+            String text = message(t);
+            int at = text.indexOf(ALERT);
+            if (t instanceof SSLException && at >= 0) {
+                return text.substring(at + ALERT.length()).strip().toLowerCase(Locale.ROOT);
+            }
+        }
+        return null;
+    }
+
+    static Kind classify(IOException error) {
+        List<Throwable> chain = causes(error);
+        if (error instanceof HttpConnectTimeoutException) {
+            return Kind.CONNECT_TIMEOUT;
+        }
+        if (error instanceof HttpTimeoutException) {
+            return Kind.TIMEOUT;
+        }
+        for (Throwable t : chain) {
+            if (t instanceof CertificateException || t instanceof CertPathValidatorException) {
+                return Kind.UNTRUSTED; // this client's trust manager refused the relay's certificate
+            }
+        }
+        String alert = alert(chain);
+        if ("certificate_required".equals(alert)) {
+            return Kind.CERT_REQUIRED;
+        }
+        if (alert != null && CERT_REFUSED.contains(alert)) {
+            return Kind.CERT_REFUSED;
+        }
+        for (Throwable t : chain) {
+            String text = message(t).toLowerCase(Locale.ROOT);
+            if (t instanceof SSLException) {
+                if (text.contains("unsupported or unrecognized ssl message") || text.contains("plaintext connection")) {
+                    return Kind.NOT_TLS; // the port answered, but not in TLS
+                }
+                if (text.contains("remote host terminated the handshake") || text.contains("closed connection during handshake")
+                        || t.getCause() instanceof EOFException) {
+                    return Kind.CLOSED;
+                }
+                if (alert == null && t.getCause() instanceof SocketException) {
+                    continue; // a connection reset during the handshake: see the cause
+                }
+                return Kind.TLS;
+            }
+            if (t instanceof UnresolvedAddressException || t instanceof UnknownHostException) {
+                return Kind.DNS;
+            }
+            if (t instanceof NoRouteToHostException || text.contains("network is unreachable")
+                    || text.contains("host is down") || text.contains("no route to host")
+                    || text.contains("cannot assign requested address")) {
+                return Kind.UNREACHABLE;
+            }
+        }
+        for (Throwable t : chain) {
+            if (t instanceof ConnectException && message(t).toLowerCase(Locale.ROOT).contains("refused")) {
+                return Kind.REFUSED;
+            }
+        }
+        for (Throwable t : chain) {
+            String text = message(t).toLowerCase(Locale.ROOT);
+            if (t instanceof EOFException || t instanceof ClosedChannelException
+                    || (t instanceof SocketException && (text.contains("reset") || text.contains("broken pipe")
+                            || text.contains("closed")))
+                    || text.contains("header parser received no bytes") || text.contains("connection closed")) {
+                return Kind.CLOSED;
+            }
+        }
+        for (Throwable t : chain) {
+            if (t instanceof ConnectException) {
+                return Kind.REFUSED;
+            }
+        }
+        return Kind.OTHER;
+    }
+
+    private static boolean connecting(IOException error) {
+        for (Throwable t : causes(error)) {
+            if (t instanceof ConnectException || t instanceof SSLHandshakeException
+                    || t instanceof HttpConnectTimeoutException || t instanceof UnresolvedAddressException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The most telling part of a failure, for messages. */
+    private static String detail(IOException error) {
+        List<Throwable> chain = causes(error);
+        for (Throwable t : chain) {
+            if (t instanceof CertificateException || t instanceof CertPathValidatorException) {
+                return message(chain.get(chain.size() - 1)).isEmpty() ? message(t) : message(chain.get(chain.size() - 1));
+            }
+        }
+        String alert = alert(chain);
+        if (alert != null) {
+            return alert.replace('_', ' ');
+        }
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            if (!message(chain.get(i)).isEmpty()) {
+                return message(chain.get(i));
+            }
+        }
+        return error.getClass().getSimpleName();
+    }
+
+    /** Seconds as ion-lan writes them: 0.5, 10. */
+    static String seconds(Duration duration) {
+        return BigDecimal.valueOf(duration.toMillis(), 3).stripTrailingZeros().toPlainString();
+    }
+
+    private IonLanException error(Failure failure) {
+        Kind kind = failure.kind;
+        String detail = detail(failure.cause);
+        String address = Address.urlHost(host);
+        String where = address + ":" + failure.port;
+        IonLanException error;
+        switch (kind) {
+            case UNTRUSTED:
+                error = new TlsException("The device at " + where + " uses HTTPS, but its certificate isn't trusted ("
+                        + detail + "). Give the CA certificate (the iON certificate authority file), or turn "
+                        + "verify off to skip the check, on a test bench only.");
+                break;
+            case NOT_TLS:
+                error = new TlsException("The device at " + where + " doesn't use HTTPS. Set HTTPS to off or auto.");
+                break;
+            case CERT_REQUIRED:
+                error = new AuthenticationException("The device at " + where
+                        + " requires a client certificate: give a client certificate and its key.");
+                break;
+            case CERT_REFUSED:
+                error = new AuthenticationException("The device at " + where + " refused the client certificate ("
+                        + detail + ").");
+                break;
+            case TLS:
+                if (!clientCertificate && detail.contains("handshake failure")) {
+                    // What a TLS 1.2 server says when it requires a client certificate and got none.
+                    error = new AuthenticationException("The device at " + where + " refused the TLS handshake ("
+                            + detail + "). It probably requires a client certificate: give a client certificate "
+                            + "and its key.");
+                } else {
+                    error = new TlsException("The HTTPS connection to " + where + " failed (" + detail + ").");
+                }
+                break;
+            case REFUSED:
+                Failure earlier = failure.earlier;
+                if (earlier != null && earlier.kind == Kind.REFUSED) {
+                    error = new DeviceConnectionException(address + " refused connections on port " + earlier.port
+                            + " (HTTPS) and port " + failure.port + " (HTTP). Check the address, and that the device is on.");
+                } else {
+                    error = new DeviceConnectionException(where + " refused the connection: nothing listens on that port.");
+                }
+                break;
+            case DNS:
+                error = new DeviceConnectionException("Can't find " + host + ": the name doesn't resolve. Use the "
+                        + "device's IP address; .local names don't work on every network.");
+                break;
+            case UNREACHABLE:
+                error = new DeviceConnectionException("Can't reach " + address + " (" + detail
+                        + "). Is this computer on its network?");
+                break;
+            case CONNECT_TIMEOUT:
+                error = new DeviceConnectionException("Connecting to " + where + " timed out. Check the address and the power.");
+                break;
+            case TIMEOUT:
+                error = new DeviceConnectionException("The device at " + where + " didn't answer within "
+                        + seconds(timeout) + " s.");
+                break;
+            case CLOSED:
+                String hint = "";
+                if (failure.scheme.equals("https")) { // TLS 1.3 refuses a client certificate by closing the connection
+                    hint = clientCertificate
+                            ? " It may have refused the client certificate."
+                            : " If it requires a client certificate, give a client certificate and its key.";
+                }
+                error = new DeviceConnectionException("The device at " + where
+                        + " closed the connection without answering." + hint);
+                break;
+            default:
+                error = new DeviceConnectionException("The request to " + where + " failed: " + detail);
+        }
+        error.initCause(failure.cause);
+        return error;
+    }
+}
