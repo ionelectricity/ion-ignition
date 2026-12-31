@@ -1,2 +1,17 @@
-**/.DS_Store
-Connecting Ignition to HANbreaker.webloc
+# Maven build outputs: the .modl is built from source, never committed
+target/
+*.modl
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# OS files
+.DS_Store
+Thumbs.db
+*.webloc
