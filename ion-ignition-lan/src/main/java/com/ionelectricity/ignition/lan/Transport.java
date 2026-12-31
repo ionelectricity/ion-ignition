@@ -1,6 +1,7 @@
 package com.ionelectricity.ignition.lan;
 
 import com.google.gson.JsonElement;
+import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -13,6 +14,7 @@ import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.UnresolvedAddressException;
 import java.security.cert.CertPathValidatorException;
@@ -23,7 +25,15 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
@@ -37,7 +47,14 @@ import javax.net.ssl.SSLParameters;
  * client's exceptions.
  */
 final class Transport implements AutoCloseable {
-    static final String USER_AGENT = "ion-ignition-lan/2.0.0";
+    // The jar's version, from its manifest; "dev" when the classes don't come from the jar (tests).
+    static final String USER_AGENT = "ion-ignition-lan/" + Optional.ofNullable(
+            Transport.class.getPackage().getImplementationVersion()).orElse("dev");
+    // The relay's answers are a few kilobytes; a device that sends more than this isn't one.
+    static final int MAX_ANSWER = 1 << 20;
+    // How much longer than the timeout an attempt may take as a whole, so that the JDK's own
+    // connect and header timeouts, which say more, come first.
+    private static final Duration SLACK = Duration.ofMillis(500);
 
     /** Why a request failed, in one word the transport acts on. */
     enum Kind { CONNECT_TIMEOUT, TIMEOUT, UNTRUSTED, NOT_TLS, CERT_REQUIRED, CERT_REFUSED, TLS, DNS, REFUSED, UNREACHABLE, CLOSED, OTHER }
@@ -55,8 +72,10 @@ final class Transport implements AutoCloseable {
     private final Duration timeout;
     private final HttpClient http;
     private final Tls.Handshake handshake;
+    private final boolean httpsForCertificates; // AUTO became ON because certificates were given
     private final ReentrantLock lock = new ReentrantLock();
     private volatile boolean closed;
+    private volatile CompletableFuture<HttpResponse<byte[]>> inFlight; // for close()
 
     /** Where requests go: "https" or "http", and the port. */
     private record Endpoint(String scheme, int port) {}
@@ -72,11 +91,12 @@ final class Transport implements AutoCloseable {
     Duration busyDelay = Duration.ofMillis(250);
     Duration notReadyDelay = Duration.ofMillis(500); // 0.5, 1 and 2 s: a relay takes seconds to start
 
-    Transport(String host, int port, HttpsMode https, String passcode, SSLContext ssl, Tls.Handshake handshake,
-            boolean clientCertificate, Duration timeout) {
+    Transport(String host, int port, HttpsMode https, boolean httpsForCertificates, String passcode, SSLContext ssl,
+            Tls.Handshake handshake, boolean clientCertificate, Duration timeout) {
         this.host = host;
         this.handshake = handshake;
         this.https = https;
+        this.httpsForCertificates = httpsForCertificates;
         this.passcode = passcode;
         this.clientCertificate = clientCertificate;
         this.timeout = timeout;
@@ -113,9 +133,14 @@ final class Transport implements AutoCloseable {
         return known.scheme() + "://" + address + ":" + known.port();
     }
 
+    /** Closes the client: a request under way is cancelled, and later ones throw IllegalStateException. */
     @Override
     public void close() {
         closed = true;
+        CompletableFuture<HttpResponse<byte[]>> pending = inFlight;
+        if (pending != null) {
+            pending.cancel(true); // the JDK aborts the exchange
+        }
         if (http instanceof AutoCloseable closeable) { // Java 21 and newer
             try {
                 closeable.close();
@@ -229,11 +254,97 @@ final class Transport implements AutoCloseable {
         } else {
             builder.method(request.method(), HttpRequest.BodyPublishers.noBody());
         }
+        if (closed) {
+            throw new IllegalStateException("This client is closed.");
+        }
         handshake.reset();
+        // The JDK's request timeout ends when the headers arrive, so the whole attempt, the answer's
+        // body included, gets a deadline of its own: a relay that stalls mid-answer can't hold the client.
+        CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(builder.build(), info -> new Limited());
+        inFlight = future;
         try {
-            return http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
-        } catch (IOException e) {
-            throw new Failure(e, scheme, port, handshake, clientCertificate);
+            return future.get(timeout.plus(SLACK).toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new Failure(new HttpTimeoutException("the answer didn't arrive in time"), scheme, port, handshake,
+                    clientCertificate);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            throw e;
+        } catch (CancellationException e) {
+            throw new IllegalStateException("This client was closed while a request was under way.");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (causes(cause).stream().anyMatch(t -> t instanceof TooLarge)) {
+                throw new DeviceException("The device's answer to " + request.path() + " is larger than "
+                        + MAX_ANSWER / 1024 + " KiB: it isn't an iON Circuits relay's.");
+            }
+            if (cause instanceof IOException io) {
+                throw new Failure(io, scheme, port, handshake, clientCertificate);
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new Failure(new IOException(cause), scheme, port, handshake, clientCertificate);
+        } finally {
+            inFlight = null;
+        }
+    }
+
+    /** An answer larger than MAX_ANSWER. */
+    private static final class TooLarge extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        TooLarge() {
+            super("the answer is too large");
+        }
+    }
+
+    /** The answer's body as bytes, up to MAX_ANSWER. */
+    private static final class Limited implements HttpResponse.BodySubscriber<byte[]> {
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private Flow.Subscription subscription;
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            for (ByteBuffer item : items) {
+                if (body.isDone()) {
+                    return;
+                }
+                if (bytes.size() + item.remaining() > MAX_ANSWER) {
+                    subscription.cancel();
+                    body.completeExceptionally(new TooLarge());
+                    return;
+                }
+                byte[] chunk = new byte[item.remaining()];
+                item.get(chunk);
+                bytes.writeBytes(chunk);
+            }
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            body.completeExceptionally(error);
+        }
+
+        @Override
+        public void onComplete() {
+            body.complete(bytes.toByteArray());
         }
     }
 
@@ -424,7 +535,10 @@ final class Transport implements AutoCloseable {
                         + "verify off to skip the check, on a test bench only.");
                 break;
             case NOT_TLS:
-                error = new TlsException("The device at " + where + " doesn't use HTTPS. Set HTTPS to off or auto.");
+                error = new TlsException("The device at " + where + " doesn't use HTTPS. " + (httpsForCertificates
+                        ? "With a CA certificate or a client certificate, auto means HTTPS only: remove them, or set "
+                                + "HTTPS to off."
+                        : "Set HTTPS to off or auto."));
                 break;
             case CERT_REQUIRED:
                 error = new AuthenticationException("The device at " + where

@@ -49,6 +49,12 @@ final class Tls {
         static Source text(String pem) {
             return new Source(pem, "the PEM text");
         }
+
+        /** Where it came from: never the PEM text, which may hold a private key. */
+        @Override
+        public String toString() {
+            return name;
+        }
     }
 
     /**

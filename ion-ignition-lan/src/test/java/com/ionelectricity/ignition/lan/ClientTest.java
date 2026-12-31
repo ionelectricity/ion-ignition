@@ -14,6 +14,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -34,6 +38,25 @@ class ClientTest {
         client.modeChangeGap = GAP;
         client.transport().notReadyDelay = Duration.ofMillis(50);
         return client;
+    }
+
+    /** Reads until the reading shows what's expected, for up to 5 seconds. */
+    private static RelayReading eventually(CircuitsClient relay, java.util.function.Predicate<RelayReading> expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        RelayReading reading = relay.read();
+        while (!expected.test(reading) && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+            reading = relay.read();
+        }
+        return reading;
+    }
+
+    /** When the relay got each command (method and path), on the simulator's clock. */
+    private static List<Double> commandTimes(Simulator simulator) throws IOException, InterruptedException {
+        List<Double> times = new java.util.ArrayList<>();
+        simulator.state().getAsJsonArray("commands").forEach(c -> times.add(c.getAsJsonObject().get("at").getAsDouble()));
+        return times;
     }
 
     private static List<Boolean> relays(RelayReading reading) {
@@ -113,24 +136,22 @@ class ClientTest {
 
     @Test
     void manualOverrideThenSwitchWithThePauseBetween() throws Exception {
-        try (Simulator simulator = Simulator.relay(); CircuitsClient relay = connect(simulator)) {
+        try (Simulator simulator = Simulator.relay("--apply-delay", "0.05"); CircuitsClient relay = connect(simulator)) {
+            relay.modeChangeGap = Duration.ofSeconds(1); // well above what the relay takes to settle the mode
             RelayReading reading = relay.setMode(RelayMode.MANUAL_OVERRIDE, GroupId.GROUP3);
             RelayGroup overridden = reading.group(GroupId.GROUP3);
             assertEquals(RelayMode.MANUAL_OVERRIDE, overridden.mode());
             assertTrue(overridden.switchable());
             assertEquals(RelayMode.SCHEDULE, reading.group(GroupId.GROUP4).mode()); // untouched
-            long started = System.nanoTime();
             reading = relay.turnOn(GroupId.GROUP3);
-            assertTrue(System.nanoTime() - started >= GAP.toNanos() * 9 / 10);
             RelayGroup group = reading.group(GroupId.GROUP3);
             assertTrue(reading.channel(ChannelId.CHANNEL3).relayOn() && group.on() && group.pending().isEmpty());
             assertFalse(reading.channel(ChannelId.CHANNEL4).relayOn()); // untouched
             assertEquals(List.of(
                     "PATCH /api/relays/modes {\"group_3\":\"manual_override\"}",
                     "PATCH /api/relays {\"desired\":{\"group_3\":true}}"), simulator.commands());
-            JsonArray sent = simulator.state().getAsJsonArray("commands");
-            double gap = sent.get(1).getAsJsonObject().get("at").getAsDouble() - sent.get(0).getAsJsonObject().get("at").getAsDouble();
-            assertTrue(gap >= GAP.toMillis() / 1000.0 * 0.9, "the pause was " + gap + " s");
+            List<Double> at = commandTimes(simulator);
+            assertTrue(at.get(1) - at.get(0) >= 0.95, "the pause was " + (at.get(1) - at.get(0)) + " s");
         }
     }
 
@@ -160,15 +181,16 @@ class ClientTest {
     @Test
     void severalGroupsAtOnceAndNoPauseLongAfterAModeChange() throws Exception {
         try (Simulator simulator = Simulator.relay(); CircuitsClient relay = connect(simulator)) {
+            relay.modeChangeGap = Duration.ofSeconds(1);
             relay.setMode(RelayMode.MANUAL_OVERRIDE);
             relay.setMode(RelayMode.MANUAL_OVERRIDE); // already in manual override: nothing sent
             assertEquals(1, simulator.commands().size());
-            RelayReading reading = relay.switchGroups(Map.of(GroupId.GROUP3, true, GroupId.GROUP1, false));
+            RelayReading reading = relay.switchGroups(Map.of(GroupId.GROUP3, true, GroupId.GROUP1, false)); // after the pause
             assertEquals(List.of(false, true, true, false), relays(reading));
             assertEquals("PATCH /api/relays {\"desired\":{\"group_1\":false,\"group_3\":true}}", simulator.commands().get(1));
             double before = simulator.state().get("now").getAsDouble();
-            relay.turnOff(GroupId.GROUP3); // long after the mode change, so the command goes out at once
-            assertTrue(lastCommandAt(simulator) - before < GAP.toMillis() / 2000.0);
+            relay.turnOff(GroupId.GROUP3); // over a second after the mode change, so the command goes out at once
+            assertTrue(lastCommandAt(simulator) - before < 0.5, "waited " + (lastCommandAt(simulator) - before) + " s");
         }
     }
 
@@ -193,8 +215,7 @@ class ClientTest {
             assertTrue(relay.read().channel(ChannelId.CHANNEL1).relayOn()); // manual override ignores it
             RelayReading reading = relay.setMode(RelayMode.SCHEDULE, GroupId.GROUP1);
             assertEquals(RelayMode.SCHEDULE, reading.group(GroupId.GROUP1).mode());
-            Thread.sleep(400);
-            assertFalse(relay.read().group(GroupId.GROUP1).on());
+            assertFalse(eventually(relay, r -> !r.group(GroupId.GROUP1).on()).group(GroupId.GROUP1).on());
         }
     }
 
@@ -245,12 +266,15 @@ class ClientTest {
 
     @Test
     void aSwitchWaitsForACommandTheOtherWay() throws Exception {
-        try (Simulator simulator = Simulator.relay(); CircuitsClient relay = connect(simulator)) {
+        try (Simulator simulator = Simulator.relay("--apply-delay", "1.0"); CircuitsClient relay = connect(simulator)) {
             relay.setMode(RelayMode.MANUAL_OVERRIDE, GroupId.GROUP1); // group 1 is on
             simulator.send("PATCH", "/api/relays", "{\"desired\": {\"group_1\": false}}"); // another app switches it off
             RelayReading reading = relay.turnOn(GroupId.GROUP1); // waits for that, then switches it on again
             assertTrue(reading.group(GroupId.GROUP1).on());
-            Thread.sleep(400);
+            List<Double> at = commandTimes(simulator); // the mode, the other app's command, then ours
+            assertEquals(3, at.size());
+            assertTrue(at.get(2) - at.get(1) >= 0.9, "sent after " + (at.get(2) - at.get(1)) + " s");
+            Thread.sleep(1200); // longer than the relay takes to move
             assertTrue(relay.read().group(GroupId.GROUP1).on()); // and on it stays
         }
     }
@@ -312,8 +336,7 @@ class ClientTest {
     void aScheduleOverrideTakesSwitchCommands() throws Exception {
         try (Simulator simulator = Simulator.relay("--timetable-overrides"); CircuitsClient relay = connect(simulator)) {
             simulator.send("PATCH", "/api/relays", "{\"desired\": {\"group_1\": false}}"); // from another app
-            Thread.sleep(400);
-            RelayGroup group = relay.read().group(GroupId.GROUP1);
+            RelayGroup group = eventually(relay, r -> !r.group(GroupId.GROUP1).on()).group(GroupId.GROUP1);
             assertEquals(RelayMode.SCHEDULE_OVERRIDE, group.mode());
             assertFalse(group.on());
             assertTrue(group.switchable());
@@ -343,6 +366,45 @@ class ClientTest {
             simulator.control("{\"not_ready\": 30}");
             DeviceNotReadyException error = assertThrows(DeviceNotReadyException.class, relay::readGroups);
             assertTrue(error.getMessage().contains("still starting"), error.getMessage());
+        }
+    }
+
+    /** One command at a time: commands from several threads, with readings between, all get there. */
+    @Test
+    void commandsFromSeveralThreads() throws Exception {
+        try (Simulator simulator = Simulator.relay(); CircuitsClient relay = connect(simulator)) {
+            relay.modeChangeGap = Duration.ZERO;
+            relay.setMode(RelayMode.MANUAL_OVERRIDE);
+            ExecutorService pool = Executors.newFixedThreadPool(3);
+            try {
+                List<Future<?>> work = new java.util.ArrayList<>();
+                work.add(pool.submit(() -> {
+                    relay.turnOn(GroupId.GROUP3);
+                    relay.turnOff(GroupId.GROUP3);
+                    return relay.turnOn(GroupId.GROUP3);
+                }));
+                work.add(pool.submit(() -> {
+                    relay.turnOff(GroupId.GROUP1);
+                    relay.turnOn(GroupId.GROUP1);
+                    return relay.turnOff(GroupId.GROUP1);
+                }));
+                work.add(pool.submit(() -> {
+                    for (int i = 0; i < 10; i++) {
+                        relay.read();
+                    }
+                    return null;
+                }));
+                for (Future<?> done : work) {
+                    done.get(60, TimeUnit.SECONDS);
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+            RelayReading reading = relay.read();
+            assertTrue(reading.group(GroupId.GROUP3).on());
+            assertFalse(reading.group(GroupId.GROUP1).on());
+            assertEquals(6, simulator.requests("PATCH /api/relays"));
+            assertEquals(1, simulator.state().get("max_in_flight").getAsInt());
         }
     }
 

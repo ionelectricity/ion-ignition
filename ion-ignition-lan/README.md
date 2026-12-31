@@ -2,7 +2,7 @@
 
 The LAN API of the iON 4-Circuit Smart Relay (iON Circuits), as [ion-lan](https://github.com/ionelectricity/ion-lan-python) 0.3 speaks it, in plain Java 17. The Ignition module's gateway code uses it to talk to the relay. It has no Ignition classes, so it builds and tests without the Ignition SDK.
 
-It is part of this module, not a published Java driver: its API follows what the module needs, and may change with it. Java can't use ion-lan's Python, JavaScript or Go packages, so this client ports what the module needs from ion-lan-python 0.3 (the branch `marathon/open-github-issues-ion-lan-strings-python`): the same requests, the same decoding of every field, the same rules for commands, the same errors. The shared fixtures of [ion-lan-simulator](https://github.com/ionelectricity/ion-lan-simulator) prove that it decodes the relay's answers exactly as the other drivers do.
+It is part of this module, not a published Java driver: its API follows what the module needs, and may change with it. Java can't use ion-lan's Python, JavaScript or Go packages, so this client ports what the module needs from ion-lan-python 0.3: the same requests, the same decoding of every field, the same rules for commands, the same errors. The shared fixtures of [ion-lan-simulator](https://github.com/ionelectricity/ion-lan-simulator) prove that it decodes the relay's answers exactly as the other drivers do.
 
 ## The API in short
 
@@ -53,12 +53,12 @@ The builder takes ion-lan's settings, which are also ion-opc-ua-server's `[relay
 |---|---|---|
 | `builder(address)` | | The relay's IP address, optionally with a port or a scheme: `"192.168.1.50:8080"`, `"https://192.168.1.50"`, `"[fe80::1]:443"`. Its mDNS name works too, but mDNS isn't reliable on every network. |
 | `port(int)` | 443 or 80 | When the relay uses another port. |
-| `https(HttpsMode)` | `AUTO` | `AUTO`: HTTPS, or plain HTTP when nothing answers on the HTTPS port; the first request finds out. `ON` never falls back to plain HTTP. `OFF`: plain HTTP. A certificate that isn't trusted is an error, never a reason to fall back. |
+| `https(HttpsMode)` | `AUTO` | `AUTO`: HTTPS, or plain HTTP when nothing answers on the HTTPS port; the first request finds out. `ON` never falls back to plain HTTP. `OFF`: plain HTTP. A certificate that isn't trusted is an error, never a reason to fall back. With a CA certificate or a client certificate, `AUTO` is `ON`: a relay the client was told to check never gets the passcode over plain HTTP. |
 | `passcode(String)` | | The relay's 8-digit passcode, if it asks for one. It goes in the `X-API-Key` header. |
 | `caCertificate(Path)`, `caCertificatePem(String)` | | The certificate authority that signed the relay's HTTPS certificate (PEM). The client checks the relay's certificate against it, but not the host name, since the relay is reached by its address and its certificate names a `.local` wildcard. Without it, the JVM's trusted authorities and the host name check apply. |
 | `verify(boolean)` | `true` | `false` accepts any HTTPS certificate: for a test bench only. |
 | `clientCertificate(Path, Path)`, `clientCertificatePem(String, String)` | | A client certificate and its key (PEM), for a relay that only accepts clients with one (mutual TLS). Give no key (null) when it is in the certificate's file. |
-| `timeout(Duration)` | 10 s | How long to wait for each answer. |
+| `timeout(Duration)` | 10 s | How long to wait for each answer, its body included. |
 | `commandTimeout(Duration)` | 10 s | How long a switch or a mode change may take. |
 
 `build()` reads the certificate files and checks the settings, and throws `IllegalArgumentException` or `TlsException` with what to change. Nothing is sent until the first request. The client never uses a proxy, and checks host names and certificates only for its own connections: it changes no JVM-wide setting.
@@ -91,6 +91,7 @@ A DER (binary) key or a PKCS#12 file (`.p12`, `.pfx`) can be converted with `ope
 - They read the groups first, and send nothing when a group can't take the command: `GroupIdException` for a group that doesn't exist, `RelayLockedException` for a locked group (a protection trip, or a switch on the panel; `setMode(RelayMode.MANUAL_OVERRIDE, group)` releases it), `RelayModeException` for a group whose mode doesn't take switch commands (only manual override and schedule override do) or whose mode change is still under way.
 - They send one command (`PATCH /api/relays` or `PATCH /api/relays/modes`) and wait until the relay reports every group in its new state or mode, with nothing pending, and return a reading. Otherwise they throw `CommandTimeoutException` after the command timeout; the relay keeps the command and may still carry it out.
 - A switch command waits for the 3 seconds the relay needs after a mode change, and for an earlier command that is still moving the group the other way. `setMode()` sends nothing when the groups have the mode already; when the relay refuses it, `RelayModeException` gives the relay's reason.
+- A command can take longer than its command timeout, which bounds the wait for the relay to report the change. Around that wait, the client reads the groups (two or three requests), may wait out the 3 seconds after a mode change, and reads the relay again at the end (about four requests); each request may take up to the request timeout, plus retries while the relay is busy or starting. With a relay that answers at once, a switch takes about a second plus the time its relays take to move. Call commands from a thread that may wait.
 
 ## Events
 

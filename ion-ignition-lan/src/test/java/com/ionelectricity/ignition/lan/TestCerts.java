@@ -1,6 +1,7 @@
 package com.ionelectricity.ignition.lan;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
@@ -10,6 +11,7 @@ import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
@@ -50,7 +52,9 @@ import org.bouncycastle.util.io.pem.PemWriter;
  * <p>ca.pem signs server.pem, whose only name is the wildcard *.ion.local, as on the relays: no
  * address matches it, so a host name check would refuse it. client.pem (EC) and client-rsa.pem
  * (RSA) are client certificates from the same CA, with their keys in every format the client reads,
- * and stranger.pem is a client certificate the CA didn't sign.
+ * and stranger.pem is a client certificate the CA didn't sign. server-other-ca.pem is the relay's
+ * key signed by another CA, server-expired.pem has expired, server-localhost.pem names only
+ * localhost, and truststore.p12 (password changeit) holds ca.pem, as a JVM trust store.
  */
 final class TestCerts {
     private TestCerts() {}
@@ -99,8 +103,16 @@ final class TestCerts {
     private static X509Certificate certificate(String subject, KeyPair keys, X509Certificate issuer, PrivateKey issuerKey,
             boolean ca, KeyPurposeId purpose, String dnsName)
             throws GeneralSecurityException, IOException, org.bouncycastle.operator.OperatorCreationException {
-        Date from = new Date(System.currentTimeMillis() - 300_000);
-        Date to = new Date(System.currentTimeMillis() + 30L * 24 * 3600 * 1000);
+        return certificate(subject, keys, issuer, issuerKey, ca, purpose, dnsName, false);
+    }
+
+    private static X509Certificate certificate(String subject, KeyPair keys, X509Certificate issuer, PrivateKey issuerKey,
+            boolean ca, KeyPurposeId purpose, String dnsName, boolean expired)
+            throws GeneralSecurityException, IOException, org.bouncycastle.operator.OperatorCreationException {
+        long day = 24L * 3600 * 1000;
+        long now = System.currentTimeMillis();
+        Date from = new Date(expired ? now - 30 * day : now - 300_000);
+        Date to = new Date(expired ? now - day : now + 30 * day);
         X500Name name = new X500Name("CN=" + subject);
         X500Name issuerName = issuer == null ? name : X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded());
         X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
@@ -205,6 +217,24 @@ final class TestCerts {
         write(folder, "client-rsa.pem", pem(clientRsa));
         write(folder, "client-rsa.key", pem(rsaKeys.getPrivate())); // PKCS#8
         write(folder, "client-rsa-pkcs1.key", traditional(rsaKeys.getPrivate())); // RSA PRIVATE KEY
+
+        // The same relay's certificate signed by another CA, one from the right CA that has expired,
+        // and one that names only localhost, for the JVM's own trust and its host name check.
+        KeyPair otherCaKeys = ec();
+        X509Certificate otherCa = certificate("another CA", otherCaKeys, null, null, true, null, null);
+        write(folder, "other-ca.pem", pem(otherCa));
+        write(folder, "server-other-ca.pem", pem(certificate("simulated relay", serverKeys, otherCa,
+                otherCaKeys.getPrivate(), false, KeyPurposeId.id_kp_serverAuth, "*.ion.local")));
+        write(folder, "server-expired.pem", pem(certificate("simulated relay", serverKeys, ca, caKeys.getPrivate(),
+                false, KeyPurposeId.id_kp_serverAuth, "*.ion.local", true)));
+        write(folder, "server-localhost.pem", pem(certificate("simulated relay", serverKeys, ca, caKeys.getPrivate(),
+                false, KeyPurposeId.id_kp_serverAuth, "localhost")));
+        KeyStore trust = KeyStore.getInstance("PKCS12");
+        trust.load(null, null);
+        trust.setCertificateEntry("ca", ca);
+        try (OutputStream out = Files.newOutputStream(folder.resolve("truststore.p12"))) {
+            trust.store(out, "changeit".toCharArray());
+        }
 
         KeyPair strangerKeys = ec();
         X509Certificate stranger = certificate("stranger", strangerKeys, null, null, false,

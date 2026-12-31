@@ -682,14 +682,28 @@ public final class CircuitsClient implements AutoCloseable {
             return this;
         }
 
-        /** HTTPS or plain HTTP: {@link HttpsMode#AUTO} (the default), ON or OFF. */
+        /**
+         * HTTPS or plain HTTP: {@link HttpsMode#AUTO} (the default), ON or OFF. With a CA certificate or
+         * a client certificate, AUTO means HTTPS only: the client never falls back to plain HTTP, where
+         * the passcode would travel in clear, for a relay it was told to check.
+         */
         public Builder https(HttpsMode https) {
             this.https = Objects.requireNonNull(https, "https");
             return this;
         }
 
-        /** The relay's 8-digit passcode, if it requires one, as a string, so that leading zeros are kept. */
+        /**
+         * The relay's 8-digit passcode, if it requires one, as a string, so that leading zeros are
+         * kept. Null or "" for none.
+         *
+         * @throws IllegalArgumentException for a passcode with spaces, control characters or other
+         *     characters than printable ASCII; the message never shows the passcode
+         */
         public Builder passcode(String passcode) {
+            if (passcode != null && !passcode.chars().allMatch(c -> c > 0x20 && c < 0x7F)) {
+                throw new IllegalArgumentException("The passcode can only hold printable ASCII characters, without "
+                        + "spaces or line ends: the relay's is 8 digits.");
+            }
             this.passcode = passcode == null || passcode.isEmpty() ? null : passcode;
             return this;
         }
@@ -808,10 +822,15 @@ public final class CircuitsClient implements AutoCloseable {
                     : certificatePem != null ? Tls.Source.text(certificatePem) : null;
             Tls.Source key = keyFile != null ? Tls.Source.file(keyFile, "client certificate's key")
                     : keyPem != null ? Tls.Source.text(keyPem) : null;
+            // Certificates mean the relay is to be checked: AUTO doesn't fall back to plain HTTP then.
+            boolean httpsForCertificates = mode == HttpsMode.AUTO && (caSource != null || certificate != null);
+            if (httpsForCertificates) {
+                mode = HttpsMode.ON;
+            }
             Tls.Handshake handshake = new Tls.Handshake();
             SSLContext ssl = Tls.context(caSource, verify, certificate, key, handshake);
-            Transport transport = new Transport(parsed.host(), chosenPort, mode, passcode, ssl, handshake,
-                    certificate != null, timeout);
+            Transport transport = new Transport(parsed.host(), chosenPort, mode, httpsForCertificates, passcode, ssl,
+                    handshake, certificate != null, timeout);
             return new CircuitsClient(transport, commandTimeout);
         }
     }

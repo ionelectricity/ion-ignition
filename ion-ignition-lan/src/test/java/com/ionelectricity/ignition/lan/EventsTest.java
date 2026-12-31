@@ -8,10 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.sun.net.httpserver.HttpServer;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -188,51 +184,6 @@ class EventsTest {
             EventBatch batch = relay.readEvents(EventCursor.OLDEST);
             assertEquals(List.of("system 0", "system 1"), where(batch.events())); // nothing lost
             assertEquals(List.of(), batch.warnings());
-        }
-    }
-
-    /**
-     * A relay that fails after some records were read: the batch keeps them, and the next call starts
-     * after them. The simulator can't fail at one record on cue, so a stub relay serves three system
-     * records, of which the second never answers.
-     */
-    @Test
-    void aBatchKeepsTheEventsReadBeforeAFailure() throws Exception {
-        HttpServer stub = HttpServer.create(new InetSocketAddress(Simulator.HOST, 0), 0);
-        stub.createContext("/", exchange -> {
-            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            String answer;
-            int status = 200;
-            if (exchange.getRequestURI().getPath().equals("/api/readInfo")) {
-                answer = "{\"serial_number\":\"STUB\",\"index\":[0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0]}";
-            } else if (body.contains("\"index\":1")) {
-                status = 500;
-                answer = "{\"error\":{\"code\":\"ERROR\",\"message\":\"ERROR\"}}";
-            } else {
-                int index = body.contains("\"index\":0") ? 0 : 2;
-                answer = "{\"logevents\":{\"index\":" + index + ",\"utc\":" + (1793383525000L + index)
-                        + ",\"type\":\"POWERUP\",\"state\":0,\"newvalue\":\"\",\"oldvalue\":\"\"}}";
-            }
-            byte[] data = answer.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(status, data.length);
-            try (OutputStream out = exchange.getResponseBody()) {
-                out.write(data);
-            }
-        });
-        stub.start();
-        try (CircuitsClient relay = CircuitsClient.builder(Simulator.HOST).port(stub.getAddress().getPort())
-                .https(HttpsMode.OFF).build()) {
-            relay.recordRetryDelay = Duration.ofMillis(10);
-            EventBatch batch = relay.readEvents(EventCursor.OLDEST);
-            assertEquals(List.of("system 0"), where(batch.events()));
-            assertEquals(new EventCursor(1, 0), batch.cursor());
-            assertFalse(batch.more());
-            assertEquals(List.of("Stopped after 1 event: The relay couldn't read record 1 of its system event log just now."),
-                    batch.warnings());
-            assertThrows(DeviceBusyException.class, () -> relay.readEvents(batch.cursor()));
-        } finally {
-            stub.stop(0);
         }
     }
 

@@ -52,6 +52,16 @@ class SettingsTest {
     }
 
     @Test
+    void aPasscodeTheHeaderCantCarryIsRefusedWithoutShowingIt() {
+        for (String passcode : List.of("01234567\n", "0123 4567", "0123456\u00e9", "\t")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> CircuitsClient.builder(HOST).passcode(passcode));
+            assertFalse(error.getMessage().contains("0123"), error.getMessage());
+        }
+        CircuitsClient.builder(HOST).passcode("").passcode(null).passcode("01234567").build().close();
+    }
+
+    @Test
     void aClosedClientRefusesRequests() throws Exception {
         CircuitsClient client = CircuitsClient.builder(HOST).https(HttpsMode.OFF).build();
         client.close();

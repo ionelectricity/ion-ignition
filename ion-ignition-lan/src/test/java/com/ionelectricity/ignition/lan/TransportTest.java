@@ -102,6 +102,75 @@ class TransportTest {
         }
     }
 
+    /** The CA must have signed the relay's certificate, and the certificate must be valid now. */
+    @Test
+    void aCertificateFromAnotherCaOrExpiredIsRefused() throws Exception {
+        String key = TestCerts.file("server.key").toString();
+        for (String certificate : List.of("server-other-ca.pem", "server-expired.pem")) {
+            try (Simulator relay = Simulator.relay("--cert", TestCerts.file(certificate).toString(), "--key", key)) {
+                for (HttpsMode mode : new HttpsMode[] {HttpsMode.AUTO, HttpsMode.ON}) {
+                    try (CircuitsClient client = withCa(relay).https(mode).build()) {
+                        TlsException error = assertThrows(TlsException.class, client::info, certificate);
+                        assertTrue(error.getMessage().contains("certificate isn't trusted"), error.getMessage());
+                        assertFalse(client.url().startsWith("http:"), client.url());
+                    }
+                }
+            }
+        }
+        try (CircuitsClient client = at(tls).caCertificate(TestCerts.file("other-ca.pem")).build()) {
+            assertThrows(TlsException.class, client::info); // the right certificate, checked against another CA
+        }
+    }
+
+    /** With a CA or a client certificate, AUTO never falls back to plain HTTP. */
+    @Test
+    void autoWithCertificatesIsHttpsOnly() throws Exception {
+        try (CircuitsClient client = withCa(plain).build()) {
+            assertEquals("https://" + HOST + ":" + plain.port, client.url());
+            TlsException error = assertThrows(TlsException.class, client::info);
+            assertTrue(error.getMessage().contains("auto means HTTPS only"), error.getMessage());
+        }
+        try (CircuitsClient client = at(plain).clientCertificate(TestCerts.file("client.pem"), TestCerts.file("client.key"))
+                .verify(false).build()) {
+            assertThrows(TlsException.class, client::info);
+        }
+    }
+
+    /**
+     * Without a CA, the JVM's trusted authorities decide, and the host name is checked: here the
+     * JVM's trust store holds the test CA, and the relay's certificate names only localhost.
+     */
+    @Test
+    void withTheJvmsTrustTheHostNameIsChecked() throws Exception {
+        String[] properties = {"javax.net.ssl.trustStore", "javax.net.ssl.trustStorePassword", "javax.net.ssl.trustStoreType"};
+        String[] before = new String[properties.length];
+        for (int i = 0; i < properties.length; i++) {
+            before[i] = System.getProperty(properties[i]);
+        }
+        try (Simulator relay = Simulator.relay("--cert", TestCerts.file("server-localhost.pem").toString(),
+                "--key", TestCerts.file("server.key").toString())) {
+            System.setProperty(properties[0], TestCerts.file("truststore.p12").toString());
+            System.setProperty(properties[1], "changeit");
+            System.setProperty(properties[2], "PKCS12");
+            try (CircuitsClient byName = CircuitsClient.builder("localhost").port(relay.port).https(HttpsMode.ON).build()) {
+                assertEquals("SIM00001", byName.info().serialNumber());
+            }
+            try (CircuitsClient byAddress = CircuitsClient.builder(HOST).port(relay.port).https(HttpsMode.ON).build()) {
+                TlsException error = assertThrows(TlsException.class, byAddress::info);
+                assertTrue(error.getMessage().contains("certificate isn't trusted") && error.getMessage().contains(HOST),
+                        error.getMessage());
+            }
+        } finally {
+            for (int i = 0; i < properties.length; i++) {
+                if (before[i] == null) {
+                    System.clearProperty(properties[i]);
+                } else {
+                    System.setProperty(properties[i], before[i]);
+                }
+            }
+        }
+    }
+
     @Test
     void verificationCanBeTurnedOff() throws Exception {
         try (CircuitsClient client = at(tls).verify(false).build()) {

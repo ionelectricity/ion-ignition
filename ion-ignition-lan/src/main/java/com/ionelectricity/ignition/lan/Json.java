@@ -33,8 +33,14 @@ final class Json {
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
+    // The relay's answers nest four levels deep; Gson's parser recurses once per level.
+    private static final int MAX_DEPTH = 64;
+
     /** The JSON value in {@code text}, or null when it isn't valid JSON (one value, strictly). */
     static JsonElement parse(String text) {
+        if (depth(text) > MAX_DEPTH) {
+            return null;
+        }
         try {
             JsonReader reader = new JsonReader(new StringReader(text));
             reader.setLenient(false);
@@ -43,6 +49,30 @@ final class Json {
         } catch (IOException | RuntimeException e) { // Gson reports malformed JSON with both
             return null;
         }
+    }
+
+    /** How deep arrays and objects nest in JSON text, strings left out. */
+    private static int depth(String text) {
+        int depth = 0;
+        int deepest = 0;
+        boolean string = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (string) {
+                if (c == '\\') {
+                    i++; // the escaped character
+                } else if (c == '"') {
+                    string = false;
+                }
+            } else if (c == '"') {
+                string = true;
+            } else if (c == '[' || c == '{') {
+                deepest = Math.max(deepest, ++depth);
+            } else if (c == ']' || c == '}') {
+                depth--;
+            }
+        }
+        return deepest;
     }
 
     static String write(JsonElement value) {

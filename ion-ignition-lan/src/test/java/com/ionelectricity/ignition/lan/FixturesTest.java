@@ -23,7 +23,7 @@ import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * Decoding the shared fixtures of ion-lan-simulator ({@code fixtures/*.json}, from commit 9245318):
+ * Decoding the shared fixtures of ion-lan-simulator ({@code fixtures/*.json}, with ids, ion-lan#7):
  * every relay case, so that this client decodes each field, unit and edge case as the Python,
  * JavaScript and Go drivers do. Each case's decoded model, written as JSON by toJson(), must equal
  * its {@code expected} object (numbers within 1e-9), or the answers must raise the exception named by
