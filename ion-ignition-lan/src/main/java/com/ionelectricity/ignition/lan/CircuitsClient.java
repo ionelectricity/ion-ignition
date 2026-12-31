@@ -42,7 +42,7 @@ import javax.net.ssl.SSLContext;
  * {@link IonLanException} when it can't get one.
  */
 public final class CircuitsClient implements AutoCloseable {
-    /** Seconds to wait for each answer, unless the builder says otherwise. */
+    /** How long to wait for each answer, unless the builder says otherwise. */
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
     /** How long a command may take, unless the builder says otherwise: the relay gives up after 10 s. */
     public static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofSeconds(10);
@@ -50,8 +50,6 @@ public final class CircuitsClient implements AutoCloseable {
     public static final Duration MIN_POLL_INTERVAL = Duration.ofSeconds(3);
     /** How many events {@link #readEvents(EventCursor)} returns at most. */
     public static final int DEFAULT_MAX_EVENTS = 100;
-
-    private static final String[] WHY_LOCKED = {"a protection tripped", "it was switched by hand on the panel"};
 
     private final Transport transport;
     private final Duration commandTimeout;
@@ -201,7 +199,7 @@ public final class CircuitsClient implements AutoCloseable {
      * @throws RelayLockedException a group is locked (a protection trip, or a switch on the panel);
      *     release it with {@code setMode(RelayMode.MANUAL_OVERRIDE, group)}
      * @throws RelayModeException a group's mode doesn't take switch commands (its schedule or demand
-     *     management drives it), or a mode change is still under way; put it in manual override first
+     *     management drives it: put it in manual override first), or a mode change is still under way
      * @throws CommandTimeoutException the relays didn't move within the command timeout; the relay
      *     keeps the command and may still carry it out
      */
@@ -345,11 +343,17 @@ public final class CircuitsClient implements AutoCloseable {
         return groups.stream().map(RelayGroup::group).toList();
     }
 
+    private static String whyLocked(RelayMode mode) {
+        return switch (mode) {
+            case FAULT -> "a protection tripped";
+            case LOCAL_CONTROL -> "it was switched by hand on the panel";
+            default -> "the relay holds it";
+        };
+    }
+
     private static RelayLockedException lockedError(List<RelayGroup> locked) {
-        String why = Ids.join(locked.stream().map(g -> g.group() + " is locked because "
-                + (g.mode() == RelayMode.FAULT ? WHY_LOCKED[0]
-                        : g.mode() == RelayMode.LOCAL_CONTROL ? WHY_LOCKED[1] : "the relay holds it")
-                + " (" + modeName(g) + ")").toList());
+        String why = Ids.join(locked.stream()
+                .map(g -> g.group() + " is locked because " + whyLocked(g.mode()) + " (" + modeName(g) + ")").toList());
         return new RelayLockedException(why + ". A locked group takes no command until it is released by putting it "
                 + "in manual override (the mode manual_override).", idsOf(locked));
     }

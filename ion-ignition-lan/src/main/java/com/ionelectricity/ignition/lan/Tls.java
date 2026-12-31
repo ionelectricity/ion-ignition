@@ -3,6 +3,7 @@ package com.ionelectricity.ignition.lan;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -40,7 +41,7 @@ final class Tls {
             try {
                 return new Source(Pem.text(Files.readAllBytes(path)), path.toString());
             } catch (IOException e) {
-                String why = e instanceof java.nio.file.NoSuchFileException ? "no such file" : e.toString();
+                String why = e instanceof NoSuchFileException ? "no such file" : e.toString();
                 throw new TlsException("Can't load the " + what + ": can't read " + path + " (" + why + ").", e);
             }
         }

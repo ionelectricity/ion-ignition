@@ -47,7 +47,7 @@ Phases, tariffs, event log indexes and the 51-value harmonic spectra keep their 
 
 ## Connecting
 
-The builder takes the same settings as ion-lan, under the names of ion-opc-ua-server's `[relay]` options:
+The builder takes ion-lan's settings, which are also ion-opc-ua-server's `[relay]` options:
 
 | Builder | Default | |
 |---|---|---|
@@ -73,7 +73,7 @@ The client reads unencrypted PEM keys in these formats:
 - PKCS#1, `-----BEGIN RSA PRIVATE KEY-----`.
 - SEC1, `-----BEGIN EC PRIVATE KEY-----`, with its curve, as OpenSSL writes it.
 
-The key may be in the certificate's file. The certificate file may also hold the rest of the chain: the certificate that belongs to the key goes first.
+The key may be in the certificate's file. That file may also hold the rest of the certificate's chain, in any order: the client sends the certificate that belongs to the key first.
 
 An encrypted key, or a key in another format, is refused with the command that converts it:
 
@@ -125,17 +125,18 @@ From ion-lan 0.3, the client leaves out what the module doesn't use: the HANblue
 ## Dependencies
 
 - Java 17 or newer, and `java.net.http.HttpClient`.
-- Gson, scope `provided`: the Ignition gateway has it. The pom compiles against 2.8.9, the plain `com.google.code.gson:gson` that Ignition 8.3.4's SDK brings (through `protobuf-java-util` 3.25.8), and the client uses no API newer than that. Ignition's own Gson is a repackaged copy (`com.inductiveautomation.ignition:ia-gson`, in the package `com.inductiveautomation.ignition.common.gson`), which this client doesn't use.
+- Gson, scope `provided`: the Ignition gateway provides it to modules, and the module's earlier versions use it too. The pom compiles against 2.8.9, the plain `com.google.code.gson:gson` that Ignition 8.3.4's SDK brings (through `protobuf-java-util` 3.25.8), and the client uses no API newer than that. Ignition's own Gson is a repackaged copy (`com.inductiveautomation.ignition:ia-gson`, in the package `com.inductiveautomation.ignition.common.gson`), which this client doesn't use.
 - For the tests only: JUnit 5, and Bouncy Castle to make throwaway certificates.
 
 ## Testing
 
 ```
 git clone -b marathon/open-github-issues-ion-lan-strings-fixtures https://github.com/ionelectricity/ion-lan-simulator.git
-cd ion-ignition-lan
-ION_LAN_SIMULATOR=../ion-lan-simulator mvn test
+git clone https://github.com/ionelectricity/ion-ignition.git
+cd ion-ignition/ion-ignition-lan
+ION_LAN_SIMULATOR=../../ion-lan-simulator mvn test
 ```
 
-The tests need Java 17 and Python 3.9 or newer, which runs the simulator (`PYTHON` names another interpreter). They check every relay fixture in `ion-lan-simulator/fixtures/`, and run the client against simulated relays (`simulator/ion_sim.py`, started on free local ports): readings, groups and their layouts, switching, modes, locked groups, refusals, passcodes, HTTPS, mutual TLS on TLS 1.2 and 1.3 with each key format, failures and retries, and both event logs. They make their own certificates, so they need neither the `openssl` command nor Python's `cryptography` package.
+ion-lan-simulator is private for now: cloning it needs access to the ionelectricity organisation. The tests need Java 17, Maven 3.6.3 and Python 3.9, or newer; Python runs the simulator (`PYTHON` names another interpreter). They check every relay fixture in `ion-lan-simulator/fixtures/`, and run the client against simulated relays (`simulator/ion_sim.py`, started on free local ports): readings, groups and their layouts, switching, modes, locked groups, refusals, passcodes, HTTPS, mutual TLS on TLS 1.2 and 1.3 with each key format, failures and retries, and both event logs. They make their own certificates, so they need neither the `openssl` command nor Python's `cryptography` package.
 
 Without `ION_LAN_SIMULATOR`, the tests that need the simulator or its fixtures are skipped; set `IONLAN_NEED_SIMULATOR=1` to make them fail instead, as CI should. Drop `-b ...` from the clone once the simulator's fixtures branch is merged.

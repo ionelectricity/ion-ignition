@@ -58,9 +58,12 @@ final class Transport implements AutoCloseable {
     private final ReentrantLock lock = new ReentrantLock();
     private volatile boolean closed;
 
-    // What the first request found out (with AUTO), or what the settings say. Guarded by the lock.
-    private String scheme; // "https" or "http", or null until known
-    private int port; // 0 until known
+    /** Where requests go: "https" or "http", and the port. */
+    private record Endpoint(String scheme, int port) {}
+
+    // What the first request found out (with AUTO), or what the settings say; null until known.
+    // Written under the lock, read without it, so that url() never waits for a request.
+    private volatile Endpoint endpoint;
 
     // The ports AUTO tries: HTTPS on 443 (or the port given), then plain HTTP on 80 (or that port).
     int tlsPort;
@@ -80,11 +83,9 @@ final class Transport implements AutoCloseable {
         this.tlsPort = port != 0 ? port : 443;
         this.plainPort = port != 0 ? port : 80;
         if (https == HttpsMode.ON) {
-            this.scheme = "https";
-            this.port = tlsPort;
+            this.endpoint = new Endpoint("https", tlsPort);
         } else if (https == HttpsMode.OFF) {
-            this.scheme = "http";
-            this.port = plainPort;
+            this.endpoint = new Endpoint("http", plainPort);
         }
         SSLParameters parameters = new SSLParameters();
         parameters.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
@@ -104,16 +105,12 @@ final class Transport implements AutoCloseable {
 
     /** The relay's base URL; only its address while the scheme is unknown. */
     String url() {
-        lock.lock();
-        try {
-            String address = Address.urlHost(host);
-            if (scheme == null) {
-                return https == HttpsMode.AUTO && tlsPort != 443 ? address + ":" + tlsPort : address;
-            }
-            return scheme + "://" + address + ":" + port;
-        } finally {
-            lock.unlock();
+        Endpoint known = endpoint;
+        String address = Address.urlHost(host);
+        if (known == null) {
+            return tlsPort != 443 ? address + ":" + tlsPort : address;
         }
+        return known.scheme() + "://" + address + ":" + known.port();
     }
 
     @Override
@@ -183,8 +180,7 @@ final class Transport implements AutoCloseable {
                     continue; // the relay closed a connection it had kept open: try on a new one
                 }
                 if (failure.kind == Kind.REFUSED && https == HttpsMode.AUTO) {
-                    scheme = null; // look for HTTPS again on the next request
-                    port = 0;
+                    endpoint = null; // look for HTTPS again on the next request
                 }
                 throw error(failure);
             }
@@ -192,14 +188,14 @@ final class Transport implements AutoCloseable {
     }
 
     private HttpResponse<byte[]> once(Wire.Request request) throws Failure, InterruptedException {
-        if (scheme != null) {
-            return attempt(scheme, port, request);
+        Endpoint known = endpoint;
+        if (known != null) {
+            return attempt(known.scheme(), known.port(), request);
         }
         Failure earlier;
         try {
             HttpResponse<byte[]> response = attempt("https", tlsPort, request);
-            scheme = "https";
-            port = tlsPort;
+            endpoint = new Endpoint("https", tlsPort);
             return response;
         } catch (Failure failure) {
             if (!failure.noTlsServer()) {
@@ -209,8 +205,7 @@ final class Transport implements AutoCloseable {
         }
         try {
             HttpResponse<byte[]> response = attempt("http", plainPort, request);
-            scheme = "http";
-            port = plainPort;
+            endpoint = new Endpoint("http", plainPort);
             return response;
         } catch (Failure failure) {
             failure.earlier = earlier;
@@ -264,13 +259,12 @@ final class Transport implements AutoCloseable {
             if (kind == Kind.CLOSED && connecting && handshake.serverCertificate) {
                 // The relay speaks TLS, and hung up during the handshake: JSSE missed its alert, which
                 // came while it was still writing. What the relay had asked for tells why.
-                if (handshake.certificateRequested) {
-                    kind = clientCertificate ? Kind.CERT_REFUSED : Kind.CERT_REQUIRED;
-                    detail = "it closed the connection during the TLS handshake";
-                } else {
-                    kind = Kind.TLS;
-                    detail = "it closed the connection during the TLS handshake";
-                }
+                detail = "it closed the connection during the TLS handshake";
+                kind = !handshake.certificateRequested ? Kind.TLS
+                        : clientCertificate ? Kind.CERT_REFUSED : Kind.CERT_REQUIRED;
+            } else if (kind == Kind.TLS && handshake.certificateRequested && !clientCertificate
+                    && detail.equals("handshake failure")) {
+                kind = Kind.CERT_REQUIRED; // a TLS 1.2 relay's word for a client certificate it didn't get
             }
             this.kind = kind;
             this.detail = detail;
