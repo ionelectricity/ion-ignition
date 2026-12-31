@@ -133,6 +133,7 @@ class TransportTest {
         "client-rsa.pem, client-rsa.key", // RSA, PKCS#8
         "client-rsa.pem, client-rsa-pkcs1.key", // RSA, PKCS#1 (RSA PRIVATE KEY)
         "client-combined.pem, ''", // the certificate and its key in one file
+        "client-chain.pem, ''", // the CA, then the certificate and its key, in one file
     })
     void clientCertificate(String certificate, String key) throws Exception {
         for (Simulator simulator : new Simulator[] {mtls, mtls13}) {

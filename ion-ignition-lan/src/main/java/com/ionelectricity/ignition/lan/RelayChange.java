@@ -15,6 +15,11 @@ public record RelayChange(ChannelId channel, boolean on) {
         Objects.requireNonNull(channel, "channel");
     }
 
+    /** As JSON: {@code {"channel": "channel3", "on": true}}. */
+    public String toJson() {
+        return Json.write(json());
+    }
+
     JsonObject json() {
         JsonObject out = new JsonObject();
         out.addProperty("channel", channel.id());

@@ -187,6 +187,7 @@ final class TestCerts {
         write(folder, "client-sec1.key", sec1(clientKeys)); // EC PRIVATE KEY, as OpenSSL writes it
         write(folder, "client-sec1-no-curve.key", traditional(clientKeys.getPrivate())); // without its curve
         write(folder, "client-combined.pem", pem(client) + sec1(clientKeys));
+        write(folder, "client-chain.pem", pem(ca) + pem(client) + pem(clientKeys.getPrivate())); // the CA first
         JcaPKCS8Generator encrypted = new JcaPKCS8Generator(clientKeys.getPrivate(),
                 new JceOpenSSLPKCS8EncryptorBuilder(PKCS8Generator.AES_256_CBC).setProvider(BC)
                         .setPassword("password".toCharArray()).build());

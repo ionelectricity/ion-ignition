@@ -10,6 +10,7 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.List;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
@@ -135,10 +136,12 @@ final class Tls {
                 throw new TlsException(failed + "the certificate's file holds no private key: give the key's file too.");
             }
             PrivateKey privateKey = Pem.privateKey(keySource.pem());
-            if (!Pem.matches(privateKey, chain.get(0))) {
-                throw new TlsException(failed + "the key doesn't belong to the certificate.");
-            }
-            return new ClientKeyManager(privateKey, chain.toArray(new X509Certificate[0]), handshake);
+            // The client's own certificate goes first, then the rest of its chain, as the file has them.
+            X509Certificate leaf = chain.stream().filter(c -> Pem.matches(privateKey, c)).findFirst()
+                    .orElseThrow(() -> new TlsException(failed + "the key doesn't belong to the certificate."));
+            List<X509Certificate> ordered = new ArrayList<>(List.of(leaf));
+            chain.stream().filter(c -> c != leaf).forEach(ordered::add);
+            return new ClientKeyManager(privateKey, ordered.toArray(new X509Certificate[0]), handshake);
         } catch (Pem.Problem e) {
             throw new TlsException(failed + e.getMessage() + ".");
         }
