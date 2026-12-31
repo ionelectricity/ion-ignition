@@ -38,7 +38,7 @@ final class Pem {
     private static final Pattern BLOCK =
             Pattern.compile("-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \\1-----", Pattern.DOTALL);
     private static final String CONVERT =
-            "Convert it to an unencrypted PKCS#8 key with: openssl pkcs8 -topk8 -nocrypt -in KEY -out KEY.pk8.";
+            "Convert it to an unencrypted PKCS#8 key with: openssl pkcs8 -topk8 -nocrypt -in KEY -out KEY.pk8";
     // DER: rsaEncryption (1.2.840.113549.1.1.1) and id-ecPublicKey (1.2.840.10045.2.1).
     private static final byte[] RSA_OID = {0x06, 0x09, 0x2A, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xF7, 0x0D, 0x01, 0x01, 0x01};
     private static final byte[] EC_OID = {0x06, 0x07, 0x2A, (byte) 0x86, 0x48, (byte) 0xCE, 0x3D, 0x02, 0x01};

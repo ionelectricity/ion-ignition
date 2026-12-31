@@ -49,18 +49,35 @@ final class Tls {
         }
     }
 
-    /** The SSL context for one relay's connections. */
-    static SSLContext context(Source ca, boolean verify, Source clientCertificate, Source clientKey) {
-        TrustManager[] trust;
-        if (ca != null) {
-            trust = new TrustManager[] {new CaTrustManager(pkix(ca))};
-        } else if (!verify) {
-            trust = new TrustManager[] {new TrustAll()};
-        } else {
-            trust = null; // the certificate authorities this computer trusts, and the host name check
+    /**
+     * What the last TLS handshake of one client got to, as its trust and key managers saw it. JSSE
+     * doesn't always read the alert a relay sends before it hangs up (OpenSSL does): this tells a
+     * relay that refused the handshake from a port that doesn't speak TLS. The transport resets it
+     * before each attempt; a client sends one request at a time.
+     */
+    static final class Handshake {
+        volatile boolean serverCertificate; // the relay showed its certificate: it speaks TLS
+        volatile boolean certificateRequested; // the relay asked for a client certificate
+
+        void reset() {
+            serverCertificate = false;
+            certificateRequested = false;
         }
-        KeyManager[] keys = clientCertificate == null ? null
-                : new KeyManager[] {clientKeyManager(clientCertificate, clientKey)};
+    }
+
+    /** The SSL context for one relay's connections. */
+    static SSLContext context(Source ca, boolean verify, Source clientCertificate, Source clientKey, Handshake handshake) {
+        X509ExtendedTrustManager checks;
+        if (ca != null) {
+            checks = new CaTrustManager(pkix(ca));
+        } else if (!verify) {
+            checks = new TrustAll();
+        } else {
+            checks = systemTrust(); // the certificate authorities this computer trusts, and the host name check
+        }
+        TrustManager[] trust = {new Recording(checks, handshake)};
+        KeyManager[] keys = {clientCertificate == null ? new NoClientCertificate(handshake)
+                : clientKeyManager(clientCertificate, clientKey, handshake)};
         try {
             SSLContext context = SSLContext.getInstance("TLS");
             context.init(keys, trust, null);
@@ -93,7 +110,22 @@ final class Tls {
         }
     }
 
-    private static ClientKeyManager clientKeyManager(Source certificate, Source key) {
+    private static X509ExtendedTrustManager systemTrust() {
+        try {
+            TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            factory.init((KeyStore) null);
+            for (TrustManager manager : factory.getTrustManagers()) {
+                if (manager instanceof X509ExtendedTrustManager x509) {
+                    return x509;
+                }
+            }
+        } catch (GeneralSecurityException e) {
+            throw new TlsException("Can't load the certificate authorities this computer trusts: " + e.getMessage(), e);
+        }
+        throw new TlsException("Can't load the certificate authorities this computer trusts: the JVM has no X.509 trust manager.");
+    }
+
+    private static ClientKeyManager clientKeyManager(Source certificate, Source key, Handshake handshake) {
         Source keySource = key != null ? key : certificate; // the key in the certificate's file
         String names = key != null ? certificate.name() + ", " + key.name() : certificate.name();
         String failed = "Can't load the client certificate or its key (" + names + "): ";
@@ -106,9 +138,62 @@ final class Tls {
             if (!Pem.matches(privateKey, chain.get(0))) {
                 throw new TlsException(failed + "the key doesn't belong to the certificate.");
             }
-            return new ClientKeyManager(privateKey, chain.toArray(new X509Certificate[0]));
+            return new ClientKeyManager(privateKey, chain.toArray(new X509Certificate[0]), handshake);
         } catch (Pem.Problem e) {
             throw new TlsException(failed + e.getMessage() + ".");
+        }
+    }
+
+    /** Notes that the relay showed a certificate, then lets the real checks decide. */
+    private static final class Recording extends X509ExtendedTrustManager {
+        private final X509ExtendedTrustManager checks;
+        private final Handshake handshake;
+
+        Recording(X509ExtendedTrustManager checks, Handshake handshake) {
+            this.checks = checks;
+            this.handshake = handshake;
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            handshake.serverCertificate = true;
+            checks.checkServerTrusted(chain, authType);
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket)
+                throws CertificateException {
+            handshake.serverCertificate = true;
+            checks.checkServerTrusted(chain, authType, socket);
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
+                throws CertificateException {
+            handshake.serverCertificate = true;
+            checks.checkServerTrusted(chain, authType, engine); // with the system's trust, the host name check too
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            throw new CertificateException("This trust manager is for the relay's certificate only.");
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket)
+                throws CertificateException {
+            checkClientTrusted(chain, authType);
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
+                throws CertificateException {
+            checkClientTrusted(chain, authType);
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            return checks.getAcceptedIssuers();
         }
     }
 
@@ -203,10 +288,12 @@ final class Tls {
         private static final String ALIAS = "client";
         private final PrivateKey key;
         private final X509Certificate[] chain;
+        private final Handshake handshake;
 
-        ClientKeyManager(PrivateKey key, X509Certificate[] chain) {
+        ClientKeyManager(PrivateKey key, X509Certificate[] chain, Handshake handshake) {
             this.key = key;
             this.chain = chain;
+            this.handshake = handshake;
         }
 
         @Override
@@ -216,11 +303,13 @@ final class Tls {
 
         @Override
         public String chooseClientAlias(String[] keyType, Principal[] issuers, Socket socket) {
+            handshake.certificateRequested = true;
             return ALIAS;
         }
 
         @Override
         public String chooseEngineClientAlias(String[] keyType, Principal[] issuers, SSLEngine engine) {
+            handshake.certificateRequested = true;
             return ALIAS;
         }
 
@@ -247,6 +336,57 @@ final class Tls {
         @Override
         public PrivateKey getPrivateKey(String alias) {
             return ALIAS.equals(alias) ? key : null;
+        }
+    }
+
+    /** No client certificate: notes that the relay asked for one, and offers none. */
+    private static final class NoClientCertificate extends X509ExtendedKeyManager {
+        private final Handshake handshake;
+
+        NoClientCertificate(Handshake handshake) {
+            this.handshake = handshake;
+        }
+
+        @Override
+        public String[] getClientAliases(String keyType, Principal[] issuers) {
+            return null;
+        }
+
+        @Override
+        public String chooseClientAlias(String[] keyType, Principal[] issuers, Socket socket) {
+            handshake.certificateRequested = true;
+            return null;
+        }
+
+        @Override
+        public String chooseEngineClientAlias(String[] keyType, Principal[] issuers, SSLEngine engine) {
+            handshake.certificateRequested = true;
+            return null;
+        }
+
+        @Override
+        public String[] getServerAliases(String keyType, Principal[] issuers) {
+            return null;
+        }
+
+        @Override
+        public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) {
+            return null;
+        }
+
+        @Override
+        public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine) {
+            return null;
+        }
+
+        @Override
+        public X509Certificate[] getCertificateChain(String alias) {
+            return null;
+        }
+
+        @Override
+        public PrivateKey getPrivateKey(String alias) {
+            return null;
         }
     }
 }

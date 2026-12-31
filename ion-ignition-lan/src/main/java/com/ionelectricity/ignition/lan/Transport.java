@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
-import java.net.SocketException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
@@ -55,6 +54,7 @@ final class Transport implements AutoCloseable {
     private final boolean clientCertificate;
     private final Duration timeout;
     private final HttpClient http;
+    private final Tls.Handshake handshake;
     private final ReentrantLock lock = new ReentrantLock();
     private volatile boolean closed;
 
@@ -69,9 +69,10 @@ final class Transport implements AutoCloseable {
     Duration busyDelay = Duration.ofMillis(250);
     Duration notReadyDelay = Duration.ofMillis(500); // 0.5, 1 and 2 s: a relay takes seconds to start
 
-    Transport(String host, int port, HttpsMode https, String passcode, SSLContext ssl, boolean clientCertificate,
-            Duration timeout) {
+    Transport(String host, int port, HttpsMode https, String passcode, SSLContext ssl, Tls.Handshake handshake,
+            boolean clientCertificate, Duration timeout) {
         this.host = host;
+        this.handshake = handshake;
         this.https = https;
         this.passcode = passcode;
         this.clientCertificate = clientCertificate;
@@ -233,10 +234,11 @@ final class Transport implements AutoCloseable {
         } else {
             builder.method(request.method(), HttpRequest.BodyPublishers.noBody());
         }
+        handshake.reset();
         try {
             return http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
         } catch (IOException e) {
-            throw new Failure(e, scheme, port);
+            throw new Failure(e, scheme, port, handshake, clientCertificate);
         }
     }
 
@@ -248,15 +250,30 @@ final class Transport implements AutoCloseable {
         final int port;
         final Kind kind;
         final boolean connecting; // failed while connecting or in the TLS handshake: the request never got there
+        final String detail;
         Failure earlier; // the HTTPS attempt, when plain HTTP was tried after it
 
-        Failure(IOException cause, String scheme, int port) {
+        Failure(IOException cause, String scheme, int port, Tls.Handshake handshake, boolean clientCertificate) {
             super(cause.toString(), cause);
             this.cause = cause;
             this.scheme = scheme;
             this.port = port;
-            this.kind = classify(cause);
             this.connecting = connecting(cause);
+            Kind kind = classify(cause);
+            String detail = Transport.detail(cause);
+            if (kind == Kind.CLOSED && connecting && handshake.serverCertificate) {
+                // The relay speaks TLS, and hung up during the handshake: JSSE missed its alert, which
+                // came while it was still writing. What the relay had asked for tells why.
+                if (handshake.certificateRequested) {
+                    kind = clientCertificate ? Kind.CERT_REFUSED : Kind.CERT_REQUIRED;
+                    detail = "it closed the connection during the TLS handshake";
+                } else {
+                    kind = Kind.TLS;
+                    detail = "it closed the connection during the TLS handshake";
+                }
+            }
+            this.kind = kind;
+            this.detail = detail;
         }
 
         /** True when nothing on the port speaks TLS, so plain HTTP is worth a try. */
@@ -312,20 +329,20 @@ final class Transport implements AutoCloseable {
             return Kind.CERT_REFUSED;
         }
         for (Throwable t : chain) {
-            String text = message(t).toLowerCase(Locale.ROOT);
             if (t instanceof SSLException) {
-                if (text.contains("unsupported or unrecognized ssl message") || text.contains("plaintext connection")) {
+                String text = message(t).toLowerCase(Locale.ROOT);
+                if (text.contains("unrecognized ssl message") || text.contains("plaintext connection")) {
                     return Kind.NOT_TLS; // the port answered, but not in TLS
                 }
-                if (text.contains("remote host terminated the handshake") || text.contains("closed connection during handshake")
-                        || t.getCause() instanceof EOFException) {
+                if (alert == null && (text.contains("remote host terminated the handshake")
+                        || text.contains("closed connection during handshake") || closedCause(t))) {
                     return Kind.CLOSED;
-                }
-                if (alert == null && t.getCause() instanceof SocketException) {
-                    continue; // a connection reset during the handshake: see the cause
                 }
                 return Kind.TLS;
             }
+        }
+        for (Throwable t : chain) {
+            String text = message(t).toLowerCase(Locale.ROOT);
             if (t instanceof UnresolvedAddressException || t instanceof UnknownHostException) {
                 return Kind.DNS;
             }
@@ -336,25 +353,33 @@ final class Transport implements AutoCloseable {
             }
         }
         for (Throwable t : chain) {
-            if (t instanceof ConnectException && message(t).toLowerCase(Locale.ROOT).contains("refused")) {
-                return Kind.REFUSED;
+            if (t instanceof ConnectException) {
+                return Kind.REFUSED; // the JDK reports a refused connection as a ConnectException, at times with no message
             }
         }
         for (Throwable t : chain) {
-            String text = message(t).toLowerCase(Locale.ROOT);
-            if (t instanceof EOFException || t instanceof ClosedChannelException
-                    || (t instanceof SocketException && (text.contains("reset") || text.contains("broken pipe")
-                            || text.contains("closed")))
-                    || text.contains("header parser received no bytes") || text.contains("connection closed")) {
+            if (closed(t)) {
                 return Kind.CLOSED;
             }
         }
-        for (Throwable t : chain) {
-            if (t instanceof ConnectException) {
-                return Kind.REFUSED;
+        return Kind.OTHER;
+    }
+
+    /** A connection the other side closed or reset. */
+    private static boolean closed(Throwable t) {
+        String text = message(t).toLowerCase(Locale.ROOT);
+        return t instanceof EOFException || t instanceof ClosedChannelException
+                || text.contains("connection reset") || text.contains("broken pipe")
+                || text.contains("header parser received no bytes") || text.contains("connection closed");
+    }
+
+    private static boolean closedCause(Throwable t) {
+        for (Throwable cause = t.getCause(); cause != null && cause != t; cause = cause.getCause()) {
+            if (closed(cause)) {
+                return true;
             }
         }
-        return Kind.OTHER;
+        return false;
     }
 
     private static boolean connecting(IOException error) {
@@ -368,7 +393,7 @@ final class Transport implements AutoCloseable {
     }
 
     /** The most telling part of a failure, for messages. */
-    private static String detail(IOException error) {
+    static String detail(IOException error) {
         List<Throwable> chain = causes(error);
         for (Throwable t : chain) {
             if (t instanceof CertificateException || t instanceof CertPathValidatorException) {
@@ -394,7 +419,7 @@ final class Transport implements AutoCloseable {
 
     private IonLanException error(Failure failure) {
         Kind kind = failure.kind;
-        String detail = detail(failure.cause);
+        String detail = failure.detail;
         String address = Address.urlHost(host);
         String where = address + ":" + failure.port;
         IonLanException error;

@@ -2,6 +2,7 @@ package com.ionelectricity.ignition.lan;
 
 import com.google.gson.JsonElement;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -783,8 +784,13 @@ public final class CircuitsClient implements AutoCloseable {
                 }
                 chosenPort = parsed.port();
             }
-            URI check = URI.create("http://" + Address.urlHost(parsed.host()) + ":" + (chosenPort == 0 ? 80 : chosenPort) + "/");
-            if (check.getHost() == null) {
+            URI check;
+            try {
+                check = new URI("http://" + Address.urlHost(parsed.host()) + ":" + (chosenPort == 0 ? 80 : chosenPort) + "/");
+            } catch (URISyntaxException e) {
+                check = null;
+            }
+            if (check == null || check.getHost() == null) {
                 throw new IllegalArgumentException(shown + " is not a valid address.");
             }
             boolean ca = caFile != null || caPem != null;
@@ -798,8 +804,10 @@ public final class CircuitsClient implements AutoCloseable {
                     : certificatePem != null ? Tls.Source.text(certificatePem) : null;
             Tls.Source key = keyFile != null ? Tls.Source.file(keyFile, "client certificate's key")
                     : keyPem != null ? Tls.Source.text(keyPem) : null;
-            SSLContext ssl = Tls.context(caSource, verify, certificate, key);
-            Transport transport = new Transport(parsed.host(), chosenPort, mode, passcode, ssl, certificate != null, timeout);
+            Tls.Handshake handshake = new Tls.Handshake();
+            SSLContext ssl = Tls.context(caSource, verify, certificate, key, handshake);
+            Transport transport = new Transport(parsed.host(), chosenPort, mode, passcode, ssl, handshake,
+                    certificate != null, timeout);
             return new CircuitsClient(transport, commandTimeout);
         }
     }
