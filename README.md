@@ -15,7 +15,7 @@ Each device connection gets a folder `[<device name>]` under *Devices* in Igniti
 | … `/ActivePower` | Float | read | Active power (W) |
 | … `/Frequency` | Float | read | Frequency (Hz) |
 | … `/RelayState` | Boolean | read, write | The relay is on. Writing `true` or `false` switches it. |
-| … `/ManualMode` | Boolean | read, write | Manual control. Writing `true` takes the relay out of its schedule; `false` returns it to the schedule. |
+| … `/ManualMode` | Boolean | read, write | Manual control. Writing `true` puts the relay under manual control, out of its schedule; `false` ends manual control. |
 | `Events/LastPQI_Data` | String | read | The latest power-quality event record, as JSON |
 | `Events/LastPQI_Index` | Int32 | read | How far the module has read the power-quality log |
 | `Events/LastSystem_Data` | String | read | The latest system event record, as JSON |
