@@ -5,25 +5,45 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.ionelectricity</groupId>
-    <artifactId>hanbreaker-driver</artifactId>
+    <artifactId>ion-ignition</artifactId>
     <packaging>pom</packaging>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>2.0.0-SNAPSHOT</version>
 
     <modules>
-        <module>hanbreaker-device-build</module>
-        <module>hanbreaker-device-gateway</module>
+        <module>ion-ignition-lan</module>
+        <module>ion-ignition-gateway</module>
+        <module>ion-ignition-build</module>
     </modules>
 
     <properties>
+        <!-- The Ignition SDK to compile against, and the oldest Ignition version the module installs on. -->
         <ignition-platform-version>8.3.4</ignition-platform-version>
         <ignition-sdk-version>${ignition-platform-version}</ignition-sdk-version>
-        <module-name>Hanbreaker OPC-UA Driver</module-name>
-        <module-description>Native REST/OPC-UA driver for the Hanbreaker Smart Contactor</module-description>
+        <module-name>iON Circuits Driver</module-name>
+        <module-description>Connects the iON 4-Circuit Smart Relay (iON Circuits) to Ignition's OPC UA server over the local network.</module-description>
+        <!-- Ignition 8.3 runs on Java 17: compile for 17 with any newer JDK too. -->
+        <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     </properties>
 
-    <!-- (Keep all the repositories exactly as they are) -->
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.14.0</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+
+    <!--
+        Inductive Automation's repositories, as in their Ignition 8.3 SDK examples: the SDK artifacts
+        (ignition-common, gateway-api, driver-api) and their dependencies come from here. The
+        ignition-maven-plugin itself is resolved from Maven Central.
+    -->
     <pluginRepositories>
         <pluginRepository>
             <id>releases</id>
